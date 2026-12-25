@@ -1,0 +1,18 @@
+{
+  "name": "brm5-hq",
+  "version": "1.0.0",
+  "private": true,
+  "description": "BRM5 상황실 — Blackhawk Rescue Mission 5 커뮤니티 관리 디스코드 봇",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "engines": {
+    "node": "22.x"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "1.2.1",
+    "discord.js": "14.29.0"
+  }
+}
