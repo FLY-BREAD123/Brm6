@@ -1,4 +1,4 @@
-// 계급장과 병과 그림을 봇 전용 이모지로 올린다. 서버의 이모지 칸은 쓰지 않는다.
+// 계급장, 병과, 팀 배지를 봇 전용 이모지로 올린다. 서버의 이모지 칸은 쓰지 않는다.
 import { readdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { log } from '../lib/util.js';

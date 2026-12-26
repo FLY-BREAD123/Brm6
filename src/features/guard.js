@@ -5,6 +5,7 @@ import { clip, log, plain, quote } from '../lib/util.js';
 import { T, span } from '../lib/time.js';
 import { isStaff } from '../lib/act.js';
 import { fixNick, heldRank, jot, person, rankName } from '../lib/people.js';
+import { everyone, heldTeam, teamName, teamsOf } from '../lib/teams.js';
 import { box, line, msg, text } from '../lib/ui.js';
 
 const FLOOD = { n: 7, ms: 5000, same: 4, sameMs: 20e3, mute: 5 * 60e3 };
@@ -38,12 +39,13 @@ export default (bot) => {
   bot.on('guildMemberAdd', async (m) => {
     const v = bot.store.of(m.guild.id); const { data: db } = v; const now = Date.now();
     const age = now - m.user.createdTimestamp; const p = db.people[m.id];
-    bot.record(v, TINT.mute, [`**입장**  <@${m.id}> (${plain(m.user.username)}), ${m.guild.memberCount}번째`, `-# 디스코드 가입 ${T(m.user.createdTimestamp, 'D')}${age < 7 * 86400e3 ? `, **만든 지 ${span(age)}밖에 안 된 계정**` : ''}${p?.rank ? `, 나가기 전 계급 ${rankName(m.guild, db, p.rank)}` : ''}`]);
+    bot.record(v, TINT.mute, [`**입장**  <@${m.id}> (${plain(m.user.username)}), ${m.guild.memberCount}번째`, `-# 디스코드 가입 ${T(m.user.createdTimestamp, 'D')}${age < 7 * 86400e3 ? `, **만든 지 ${span(age)}밖에 안 된 계정**` : ''}${p?.rank ? `, 나가기 전 계급 ${rankName(m.guild, db, p.rank)}` : ''}${p?.team ? `, 소속 ${teamName(p.team)}` : ''}`]);
     if (m.user.bot) return;
 
-    // 나갔다가 돌아온 사람은 신원확인과 계급을 되돌려 준다.
-    if (p?.rb || p?.rank) {
-      const back = [p.rb && db.cfg.role.verified, p.rank && db.cfg.rank[p.rank], p.rank && db.cfg.role.member].filter((id) => id && m.guild.roles.cache.has(id));
+    // 나갔다가 돌아온 사람은 신원확인, 계급, 팀을 되돌려 준다.
+    if (p?.rb || p?.rank || p?.team) {
+      const team = teamsOf(m.guild, db).find((t) => t.key === p.team && t.r.editable)?.r.id;
+      const back = [p.rb && db.cfg.role.verified, p.rank && db.cfg.rank[p.rank], p.rank && db.cfg.role.member, team].filter((id) => id && m.guild.roles.cache.has(id));
       if (back.length) await m.roles.add(back, '상황실: 돌아온 대원').catch((e) => log.warn('복귀 역할', e.message));
       await fixNick(m, v).catch(() => {});
     } else {
@@ -60,16 +62,34 @@ export default (bot) => {
   });
 
   bot.on('guildMemberRemove', async (m) => {
-    const v = bot.store.of(m.guild.id); const { data: db } = v; const p = db.people[m.id];
-    if (p?.rank) { jot(p, '퇴장', '서버에서 나감'); v.touch(); }
+    const v = bot.store.of(m.guild.id); const { data: db } = v; const team = m.partial ? null : heldTeam(m, db);
+    if (team || (!m.partial && db.people[m.id])) person(db, m.id).team = team; // 돌아오면 되돌려 주려고 나갈 때 팀을 적어 둔다
+    const p = db.people[m.id];
+    if (p?.rank) jot(p, '퇴장', '서버에서 나감');
+    if (p) v.touch();
     const kick = await m.guild.fetchAuditLogs({ type: AuditLogEvent.MemberKick, limit: 3 }).then((a) => a.entries.find((e) => e.targetId === m.id && Date.now() - e.createdTimestamp < 10e3)).catch(() => null);
     if (kick?.executorId === bot.client.user.id) return; // /제재 추방에서 이미 적었다
     bot.record(v, TINT.mute, [`**${kick ? '추방' : '퇴장'}**  <@${m.id}> (${plain(m.user.username)})${p?.rank ? `, ${rankName(m.guild, db, p.rank)}` : ''}${m.joinedTimestamp ? `, ${span(Date.now() - m.joinedTimestamp)} 있었음` : ''}`, kick?.reason && `사유: ${plain(kick.reason)}`, kick && `-# 한 사람 <@${kick.executorId}>`]);
   });
 
-  // 서버 설정에서 계급 역할을 손으로 바꿔도 기록이 따라간다.
-  bot.on('guildMemberUpdate', async (_, m) => {
-    const v = bot.store.of(m.guild.id); const { data: db } = v; const now = heldRank(m, db); const p = db.people[m.id];
+  // 서버 설정에서 계급이나 팀 역할을 손으로 바꿔도 기록이 따라간다.
+  bot.on('guildMemberUpdate', async (old, m) => {
+    const v = bot.store.of(m.guild.id); const { data: db } = v;
+    await teamMoved(old, m, v); await rankMoved(m, v, db);
+  });
+  async function teamMoved(old, m, v) {
+    const { data: db } = v; const now = heldTeam(m, db); const p = db.people[m.id];
+    if ((p?.team ?? null) !== now) {
+      const was = old.partial ? undefined : heldTeam(old, db); const q = person(db, m.id); q.team = now; v.touch();
+      if (was !== undefined && was !== now) { // 전부터 팀 역할이 있던 사람을 이제 알아본 것이면 조용히 적기만 한다
+        jot(q, '소속', `${teamName(was)} → ${teamName(now)} (역할 변경)`);
+        bot.record(v, TINT.mute, [`**팀 역할이 바뀜**  <@${m.id}>  ${teamName(was)} → ${teamName(now)}`, '-# 서버 설정에서 역할을 바꿔서 기록도 맞췄습니다.']);
+      }
+    }
+    await bot.teamMoved?.(m.guild, v, m.id, now);
+  }
+  async function rankMoved(m, v, db) {
+    const now = heldRank(m, db); const p = db.people[m.id];
     if ((p?.rank ?? null) === now) return;
     if (p?.rank && !m.guild.roles.cache.has(db.cfg.rank[p.rank])) return; // 계급 역할 자체가 지워진 것이다. 기록은 그대로 둔다
     const was = p?.rank ?? null; const q = person(db, m.id);
@@ -77,7 +97,9 @@ export default (bot) => {
     jot(q, '역할 변경', `${rankName(m.guild, db, was)} → ${rankName(m.guild, db, now)}`); v.touch();
     bot.record(v, TINT.mute, [`**계급 역할이 바뀜**  <@${m.id}>  ${rankName(m.guild, db, was)} → ${rankName(m.guild, db, now)}`, '-# 서버 설정에서 역할을 바꿔서 기록도 맞췄습니다.']);
     await fixNick(m, v).catch(() => {});
-  });
+  }
+  // 팀이 있는 서버는 켤 때 사람 목록을 한 번 받아 둔다. 그래야 누가 어느 팀인지, 나간 사람이 어느 팀이었는지 안다.
+  bot.onStart(() => { for (const v of bot.store.list()) if (teamsOf(v.guild, v.data).length) everyone(v.guild).catch(() => {}); });
 
   const skip = (m) => !m.guildId || !bot.store.has(m.guildId) || bot.quiet.delete(m.id) || m.author?.bot;
   bot.on('messageDelete', (m) => {

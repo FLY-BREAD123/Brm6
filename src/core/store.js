@@ -14,7 +14,7 @@ const blank = () => ({
   v: 1,
   rev: 0,
   cfg: {
-    ch: {}, role: {}, rank: {}, panel: {},
+    ch: {}, role: {}, rank: {}, team: {}, panel: {},
     on: { needVerify: true, autoCheck: true, autoRank: true, nick: true, voice: true, flood: true, raid: true },
   },
   people: {}, warns: {}, ops: {}, apps: {}, checks: {}, tickets: {},
@@ -168,6 +168,8 @@ export class Store {
   #all = new Map();
   frozen = false; // 다른 곳에서 같은 봇이 켜져서 이쪽은 손을 뗀 상태
 
+  /** 맡은 서버인지. 아직 다 못 읽었어도 맡은 것으로 친다. */
+  knows(id) { return this.#all.has(id); }
   /** 기록을 쓸 수 있는 상태인지 */
   has(id) { const v = this.#all.get(id); return !!v && !v.locked; }
   of(id) {

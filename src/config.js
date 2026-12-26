@@ -42,6 +42,15 @@ export const CLASSES = [
   { key: 'pilot', name: '조종사', hint: '헬기 수송과 엄호' },
 ];
 
+// 역할팀. role 은 디스코드에 있는 팀 역할 이름이다. 그 역할을 찾아서 쓰고, 없을 때만 /설치 가 새로 만든다.
+// duty 는 그 팀이 맡은 일. 입대 안내, 작전 글, 인사명령에 이대로 나온다.
+export const TEAMS = [
+  { key: 'alpha', name: '알파대대', role: '[Team Alpha]', duty: '주 임무 수행', color: 0xd9534f },
+  { key: 'bravo', name: '브라보', role: '[Team Bravo]', duty: '지원 및 보조', color: 0x4f8fd9 },
+  { key: 'charlie', name: '찰리대대', role: '[Team Charlie]', duty: '정찰 및 정보수집', color: 0x5fb878 },
+  { key: 'delta', name: '델타포스', role: '[Team Deltaforce]', duty: '특수임무', color: 0xd9a441 },
+];
+
 const FULL = { lead: 2, rifle: null, cqb: 6, mg: 4, dmr: 4, medic: 4, pilot: 3 };
 const RAID = { lead: 2, rifle: null, cqb: null, mg: 4, dmr: 2, medic: 4 };
 const PVP = { lead: 2, rifle: null, cqb: null, mg: 2, dmr: 2 };
@@ -93,6 +102,7 @@ export const WARN_STEPS = [
 
 export const rankAt = (key) => RANKS.findIndex((r) => r.key === key);
 export const rankOf = (key) => RANKS.find((r) => r.key === key) ?? null;
+export const teamOf = (key) => TEAMS.find((t) => t.key === key) ?? null;
 export const classOf = (key) => CLASSES.find((c) => c.key === key) ?? null;
 export const modeOf = (key) => MODES.find((m) => m.key === key) ?? MODES[0];
 export const medalOf = (key) => MEDALS.find((m) => m.key === key) ?? null;

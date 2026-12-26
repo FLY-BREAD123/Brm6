@@ -2,6 +2,7 @@
 import { MessageFlags, PermissionFlagsBits as P } from 'discord.js';
 import { msg } from './ui.js';
 import { log } from './util.js';
+import { teamsOf } from './teams.js';
 
 const HOW = Symbol('대답 방식');
 
@@ -33,12 +34,16 @@ export async function swap(i, parts, o = {}) {
 export const isAdmin = (m) => m.permissions.has(P.ManageGuild);
 export const isStaff = (m, db) => isAdmin(m) || (!!db.cfg.role.staff && m.roles.cache.has(db.cfg.role.staff));
 
+// 팀 역할은 어느 팀인지 나타낼 뿐 높낮이가 아니다. 서버에서 위쪽에 놓여 있어도 빼고 견준다.
+const top = (m, skip) => [...m.roles.cache.values()].filter((r) => !skip.has(r.id)).reduce((a, r) => (r.comparePositionTo(a) > 0 ? r : a));
+
 /** 이 사람을 건드려도 되는지. 안 되면 이유를 돌려준다. */
-export function cantTouch(actor, target, { self = false } = {}) {
+export function cantTouch(actor, target, db, { self = false } = {}) {
   if (!target) return null;
   if (!self && target.id === actor.id) return '자기 자신에게는 할 수 없습니다.';
   if (target.id === target.guild.ownerId && actor.id !== target.guild.ownerId) return '서버 주인에게는 할 수 없습니다.';
-  if (actor.id !== actor.guild.ownerId && target.id !== actor.id && target.roles.highest.comparePositionTo(actor.roles.highest) >= 0) {
+  const teams = new Set(teamsOf(target.guild, db).map((t) => t.r.id));
+  if (actor.id !== actor.guild.ownerId && target.id !== actor.id && top(target, teams).comparePositionTo(top(actor, teams)) >= 0) {
     return '나보다 높거나 같은 역할을 가진 사람에게는 할 수 없습니다.';
   }
   return null;

@@ -12,7 +12,7 @@ export function snapshot(bot) {
   const g = bot.client?.guilds?.cache; const now = bot.game;
   return {
     phase: bot.phase, retryAt: bot.retryAt, since: bot.since, invite: bot.inviteUrl, name: bot.client?.user?.username ?? bot.app?.name ?? null,
-    guilds: g?.size ?? 0, people: g?.reduce((n, x) => n + x.memberCount, 0) ?? 0, ready: bot.live ? bot.store.list().filter((v) => v.data.cfg.role.staff).length : 0, notes: [...bot.notes],
+    guilds: g?.size ?? 0, people: g?.reduce((n, x) => n + (x.memberCount ?? 0), 0) ?? 0, ready: bot.live ? bot.store.list().filter((v) => v.data.cfg.role.staff).length : 0, notes: [...bot.notes],
     game: now ? { playing: now.playing, updated: now.updated, at: now.at, hist: (bot.live ? bot.store.list()[0]?.data.game.hist : null) ?? [] } : null,
   };
 }

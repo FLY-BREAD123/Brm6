@@ -38,11 +38,11 @@ export async function warn(bot, v, guild, user, { by, why, proof }) {
   return { n, count, done };
 }
 
-const target = async (i, need) => {
+const target = async (i, v, need) => {
   const user = i.options.getUser('대원'); const member = i.options.getMember('대원');
   if (user.bot) throw new Stop('봇에게는 할 수 없습니다.');
   if (need && !i.member.permissions.has(need[0])) throw new Stop(`${need[1]} 권한이 있는 사람만 할 수 있습니다.`);
-  const bad = member?.roles && cantTouch(i.member, member);
+  const bad = member?.roles && cantTouch(i.member, member, v.data);
   if (bad) throw new Stop(bad);
   return { user, member: member?.roles ? member : null };
 };
@@ -60,7 +60,7 @@ export default (bot) => {
     run: async (i, v) => {
       await think(i); const sub = i.options.getSubcommand(); const { data: db } = v;
       if (sub === '주기') {
-        const { user } = await target(i); const r = await warn(bot, v, i.guild, user, { by: i.member, why: i.options.getString('사유') });
+        const { user } = await target(i, v); const r = await warn(bot, v, i.guild, user, { by: i.member, why: i.options.getString('사유') });
         return say(i, ok(`<@${user.id}>에게 경고를 줬습니다. 누적 ${r.count}회${r.done ? `, **${r.done}**` : ''}`));
       }
       const user = i.options.getUser('대원'); const all = db.warns[user.id] ?? [];
@@ -109,7 +109,7 @@ export default (bot) => {
         return say(i, ok(`${plain(u?.username ?? id)} 차단을 풀었습니다.`));
       }
       const need = { 추방: [P.KickMembers, '멤버 추방'], 차단: [P.BanMembers, '멤버 차단'] }[sub];
-      const { user, member } = await target(i, need);
+      const { user, member } = await target(i, v, need);
       const bye = (word) => dm(user, no(`**${plain(i.guild.name)}**에서 ${word}됐습니다.`, `사유: ${plain(why)}`));
       if (sub === '타임아웃') {
         const min = parseSpan(i.options.getString('시간'));
@@ -181,8 +181,8 @@ export default (bot) => {
   const whyForm = (id, title) => form(id, title, field('사유', input('why', { long: true, max: 300 }), '본인에게도 그대로 보입니다'));
   bot.command({
     name: '경고 주기', type: 2, staff: true,
-    run: (i) => {
-      const bad = i.targetUser.bot ? '봇에게는 할 수 없습니다.' : i.targetMember?.roles && cantTouch(i.member, i.targetMember);
+    run: (i, v) => {
+      const bad = i.targetUser.bot ? '봇에게는 할 수 없습니다.' : i.targetMember?.roles && cantTouch(i.member, i.targetMember, v.data);
       if (bad) throw new Stop(bad);
       return i.showModal(whyForm(`warn.user:${i.targetId}`, clip(`${i.targetUser.displayName} 경고`, 45)));
     },
@@ -194,10 +194,10 @@ export default (bot) => {
   }, { staff: true });
   bot.command({
     name: '지우고 경고', type: 3, staff: true,
-    run: async (i) => {
+    run: async (i, v) => {
       const m = i.targetMessage;
       const who = await i.guild.members.fetch(m.author.id).catch(() => null);
-      const bad = m.author.bot ? '봇 메시지에는 할 수 없습니다.' : who && cantTouch(i.member, who);
+      const bad = m.author.bot ? '봇 메시지에는 할 수 없습니다.' : who && cantTouch(i.member, who, v.data);
       if (bad) throw new Stop(bad);
       return i.showModal(whyForm(`warn.msg:${m.channelId}:${m.id}:${m.author.id}`, clip(`메시지 지우고 ${m.author.displayName} 경고`, 45)));
     },

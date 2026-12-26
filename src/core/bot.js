@@ -6,8 +6,9 @@ import { Relay } from './relay.js';
 import { syncEmoji } from './emoji.js';
 import { Stop, log, sleep, uid } from '../lib/util.js';
 import { isAdmin, isStaff, say } from '../lib/act.js';
-import { box, msg, no, text } from '../lib/ui.js';
+import { box, link, msg, no, row, text } from '../lib/ui.js';
 import { span } from '../lib/time.js';
+import { TINT } from '../theme.js';
 
 // 초대할 때 요청하는 권한. 관리자 권한은 달라고 하지 않는다.
 export const NEED = [
@@ -28,6 +29,7 @@ export class Bot {
   commands = new Map();
   panels = []; // /설치 때 올리는 안내판
   #parts = new Map(); #events = []; #loops = []; #starts = []; #busy = new Set(); #ready; #setReady;
+  #opening = new Map(); #greeted = new Set(); #outside = new Set(); #relief = null;
 
   constructor(features) {
     this.#ready = new Promise((r) => { this.#setReady = r; });
@@ -45,6 +47,8 @@ export class Bot {
   get inviteUrl() {
     return this.app ? `https://discord.com/oauth2/authorize?client_id=${this.app.id}&permissions=${new PermissionsBitField(NEED).bitfield}&scope=bot+applications.commands` : null;
   }
+  /** 서버가 미리 골라져 있는 초대 링크 */
+  inviteTo(guildId) { return `${this.inviteUrl}&guild_id=${guildId}&disable_guild_select=true`; }
   missing(guild) { return guild.members.me.permissions.missing(NEED); }
 
   // ── 켜기 ──
@@ -67,7 +71,8 @@ export class Bot {
     client.on('shardDisconnect', (e) => log.warn('연결 끊김', e.code));
     client.on('interactionCreate', (i) => this.#hear(i));
     client.on('guildCreate', (g) => this.#join(g));
-    client.on('guildDelete', (g) => { if (g.available !== false) this.store.drop(g.id); });
+    client.on('guildAvailable', (g) => this.#join(g, true));
+    client.on('guildDelete', (g) => { this.store.drop(g.id); this.#greeted.delete(g.id); }); // 디스코드 쪽 장애일 때는 guildUnavailable 이 따로 온다
     for (const [ev, fn] of this.#events) {
       client.on(ev, (...a) => { if (this.live) this.#track(Promise.resolve().then(() => fn(...a)).catch((e) => { if (!(e instanceof Stop)) log.error(ev, e); })); });
     }
@@ -111,6 +116,16 @@ export class Bot {
       const r = await api('PATCH', { flags: (flags & ((1 << 13) | MEMBERS_L | CONTENT_L)) | want }).catch(() => null);
       if (r?.status === 200) { flags |= want; log.info('봇 설정에서 Server Members / Message Content 스위치를 켰습니다.'); }
     }
+    // 뒤에 아무것도 안 붙은 짧은 초대 링크(?client_id=숫자)는 앱 설정에 적힌 대로 깔린다.
+    // 처음 값은 명령어만 까는 거라서 명령은 보이는데 봇은 서버에 안 들어온다. 봇도 같이 들어오게 맞춰 둔다.
+    const set = this.app.integration_types_config ?? {};
+    if (!set[0]?.oauth2_install_params?.scopes?.includes('bot')) {
+      const oauth2_install_params = { scopes: ['applications.commands', 'bot'], permissions: String(new PermissionsBitField(NEED).bitfield) };
+      const r = await api('PATCH', { integration_types_config: { ...set, 0: { ...set[0], oauth2_install_params } } }).catch(() => null);
+      if (r?.status === 200) log.info('짧은 초대 링크로 초대해도 봇이 같이 들어오게 맞췄습니다.');
+    }
+    if (this.app.bot_require_code_grant) this.notes.add('개발자 포털 → Bot 에서 Requires OAuth2 Code Grant 를 꺼 주세요. 켜져 있으면 초대해도 봇이 서버에 안 들어옵니다.');
+
     const members = flags & (MEMBERS | MEMBERS_L); const content = flags & (CONTENT | CONTENT_L);
     if (!members) this.notes.add('개발자 포털 → Bot 에서 Server Members Intent 를 켜 주세요. 꺼져 있으면 입장·퇴장과 역할 변경을 알 수 없습니다.');
     if (!content) this.notes.add('개발자 포털 → Bot 에서 Message Content Intent 를 켜 주세요. 꺼져 있으면 지워진 메시지 내용이 기록에 안 남습니다.');
@@ -121,6 +136,7 @@ export class Bot {
     const { client } = this;
     this.phase = 'boot';
     log.info(`${client.user.tag} 접속. 서버 ${client.guilds.cache.size}곳`);
+    if (!client.guilds.cache.size) log.warn('아직 들어간 서버가 없습니다. 이 링크로 초대하세요:', this.inviteUrl);
     const commands = () => client.application.commands.set([...this.commands.values()].map((c) => ({
       type: c.type ?? 1, name: c.name, description: c.type ? undefined : c.description, options: c.options, contexts: [0],
       defaultMemberPermissions: c.admin ? P.ManageGuild : c.staff ? P.ModerateMembers : null,
@@ -139,14 +155,26 @@ export class Bot {
   // 기록을 읽고 근무를 시작한다. 먼저 켜진 봇이 있으면 물러나게 한 뒤에 읽는다.
   async #takeSeat() {
     this.store.frozen = false;
-    const guilds = [...this.client.guilds.cache.values()];
-    await this.relay.takeOver(this.#dataChannels());
+    // 디스코드가 정보를 아직 안 준 서버는 채널이 하나도 없는 것처럼 보인다. 그때 열면 빈 기록이 되니 정보가 온 뒤에 연다.
+    const up = () => [...this.client.guilds.cache.values()].filter((g) => g.available);
+    const guilds = up();
+    this.#relief = null;
+    await this.#relieve(guilds);
     await Promise.all(guilds.map((g) => this.store.open(g)));
     this.phase = 'live';
     this.#setReady();
     log.info('근무 시작.');
+    for (const g of up()) this.#join(g, true); // 여는 동안 새로 들어온 서버
   }
-  #dataChannels() { return this.client.guilds.cache.map((g) => g.channels.cache.find((c) => c.topic?.includes('[brm5-hq]') || (c.type === 0 && c.name === '봇-데이터'))).filter(Boolean); }
+  // 옛 봇은 한 곳에서 교대 요청을 받으면 모든 서버에서 손을 뗀다. 그래서 한 번만 물어보고, 늦게 온 서버는 그 답을 같이 기다린다.
+  #relieve(guilds) {
+    const rooms = this.#dataChannels(guilds);
+    if (!this.#relief && rooms.length) this.#relief = this.relay.takeOver(rooms);
+    return this.#relief;
+  }
+  #dataChannels(guilds = [...this.client.guilds.cache.values()]) {
+    return guilds.map((g) => g.channels.cache.find((c) => c.topic?.includes('[brm5-hq]') || (c.type === 0 && c.name === '봇-데이터'))).filter(Boolean);
+  }
 
   /** 다른 곳에서 같은 봇이 켜졌다. 저장하고 손을 뗀다. */
   async stepDown() {
@@ -193,10 +221,37 @@ export class Bot {
   }
   status(state) { this.client.user.setPresence({ activities: [{ type: ActivityType.Custom, name: 'status', state }] }); }
 
-  async #join(g) {
-    if (this.store.has(g.id) || this.phase !== 'live') return;
-    await this.store.open(g);
-    this.greet?.(g).catch(() => {});
+  /** 서버 하나를 맡는다. late 는 서버 정보가 늦게 온 경우. 그동안 먼저 켜진 봇이 거기서 일하고 있었을 수 있다. */
+  async #join(g, late = false) {
+    if (this.phase !== 'live' || !g.available) return;
+    if (!this.store.knows(g.id)) await this.#open(g, late);
+    if (this.#greeted.has(g.id) || (late && g.joinedTimestamp < this.since)) return; // 전부터 있던 서버에는 인사하지 않는다
+    this.#greeted.add(g.id);
+    await this.greet?.(g).catch(() => {});
+  }
+  #open(g, late) {
+    if (!this.#opening.has(g.id)) {
+      const job = (async () => { if (late) await this.#relieve([g]); await this.store.open(g); })();
+      this.#opening.set(g.id, job.finally(() => this.#opening.delete(g.id)));
+    }
+    return this.#opening.get(g.id);
+  }
+  // 명령을 받은 서버의 기록을 꺼낸다. 아직 안 열렸으면 여기서 연다.
+  async #vault(g) {
+    if (!this.store.knows(g.id) && !g.available) throw new Stop('디스코드가 이 서버 정보를 아직 안 보내 줬습니다. 디스코드가 불안정할 때 잠깐 이럽니다. 조금 뒤에 다시 해 주세요.');
+    const job = this.#opening.get(g.id) ?? (this.store.knows(g.id) ? null : this.#open(g));
+    if (job) await Promise.race([job, sleep(2000)]);
+    return this.store.of(g.id);
+  }
+  // 명령어만 깔리고 봇은 안 들어온 서버. 기다려도 안 풀리니 초대 버튼을 준다.
+  #uninvited(i) {
+    const url = this.inviteTo(i.guildId);
+    if (!this.#outside.has(i.guildId)) { this.#outside.add(i.guildId); log.warn('봇이 안 들어간 서버에서 명령을 썼습니다. 이 링크로 초대하세요:', url); }
+    return say(i, box(TINT.warn,
+      text('### 봇이 이 서버에 안 들어왔습니다', '명령어만 깔려 있어서 아무 일도 못 합니다. 서버 관리 권한이 있는 사람이 아래 버튼으로 초대하면 바로 됩니다.',
+        this.app.bot_public === false && '이 봇은 만든 사람만 초대할 수 있습니다.',
+        this.app.bot_require_code_grant && '그 전에 개발자 포털 → Bot 에서 Requires OAuth2 Code Grant 를 꺼 주세요. 켜져 있으면 초대해도 안 들어옵니다.'),
+      row(link(url, '이 서버에 초대'))));
   }
 
   // ── 명령과 버튼 ──
@@ -207,14 +262,15 @@ export class Bot {
     this.#track(this.#route(i).catch((e) => this.#fail(i, e)));
   }
   async #route(i) {
+    if (!i.guild) return i.isAutocomplete() ? i.respond([]) : this.#uninvited(i);
     if (i.isAutocomplete()) {
-      const list = await this.commands.get(i.commandName)?.complete?.(i, this.store.of(i.guildId)) ?? [];
+      const list = await this.commands.get(i.commandName)?.complete?.(i, await this.#vault(i.guild)) ?? [];
       return i.respond(list.slice(0, 25)).catch(() => {});
     }
     const [key, ...args] = i.isCommand() ? [i.commandName] : i.customId.split(':');
     const hit = i.isCommand() ? this.commands.get(key) : this.#parts.get(key);
     if (!hit) throw new Stop('지금은 안 쓰는 버튼입니다. 새로 올라온 안내에서 눌러 주세요.');
-    const v = this.store.of(i.guildId);
+    const v = await this.#vault(i.guild);
     if (hit.admin && !isAdmin(i.member)) throw new Stop('서버 관리 권한이 있는 사람만 쓸 수 있습니다.');
     if (hit.staff && !isStaff(i.member, v.data)) throw new Stop('지휘부만 쓸 수 있습니다.');
     return hit.run(i, v, ...args);

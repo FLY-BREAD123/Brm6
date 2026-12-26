@@ -26,7 +26,10 @@ export async function serviceCard(d) {
 
   // 표
   const L = M + PW + 34; const R = W - M; const row = (y) => line(L, y, R, y);
-  cell(x, '이름', L, 156); put(x, d.name, L, 200, { f: 'PreB', size: 38, max: 440 }); cell(x, '군번', L + 480, 156); put(x, d.serial, L + 480, 198, { f: 'JbM', size: 32 }); row(222);
+  cell(x, '이름', L, 156); put(x, d.name, L, 200, { f: 'PreB', size: 38, max: 440 });
+  // 팀이 있는 서버면 군번을 한 칸 밀고 소속을 넣는다
+  if (d.team) { cell(x, '소속', L + 480, 156); put(x, d.team, L + 480, 198, { f: 'PreB', size: 32, max: 165 }); cell(x, '군번', L + 660, 156); put(x, d.serial, L + 660, 197, { f: 'JbM', size: 28, max: R - L - 660 }); } else { cell(x, '군번', L + 480, 156); put(x, d.serial, L + 480, 198, { f: 'JbM', size: 32 }); }
+  row(222);
   const four = [['입대일', d.since ?? '-'], ['복무', d.days ?? '-'], ['작전', `${d.ops}회`], ['출석률', d.rate ?? '-']];
   four.forEach(([k, v], i) => { const X = L + [0, 250, 480, 660][i]; cell(x, k, X, 252); put(x, v, X, 288, { f: 'PreB', size: 28 }); }); row(310);
 

@@ -1,8 +1,9 @@
 // /설치 — 역할, 채널, 안내판, 기본 차단 규칙을 한 번에 만든다. 다시 실행하면 빠진 것만 채운다.
 import { AutoModerationActionType as Act, AutoModerationRuleTriggerType as Trig, ChannelType as Ch, PermissionFlagsBits as P, PermissionsBitField } from 'discord.js';
-import { RANKS } from '../config.js';
+import { RANKS, TEAMS } from '../config.js';
 import { TINT } from '../theme.js';
 import { log } from '../lib/util.js';
+import { teamsOf, tooHigh } from '../lib/teams.js';
 import { hold, say, swap } from '../lib/act.js';
 import { GREEN, box, btn, line, link, menu, msg, row, text } from '../lib/ui.js';
 
@@ -14,9 +15,10 @@ const PACKS = [
   { value: 'guard', label: '기본 차단 규칙', description: '초대 링크, 공짜 로벅스 사기, 멘션 도배' },
 ];
 
-const roleList = () => [
+const roleList = (db) => [
   { at: ['role', 'staff'], name: '지휘부', color: TINT.main, hoist: true, perms: [P.ModerateMembers, P.KickMembers, P.ManageMessages, P.ManageNicknames, P.MoveMembers, P.ViewAuditLog] },
   ...[...RANKS].reverse().map((r) => ({ at: ['rank', r.key], name: r.name, color: r.color, hoist: true })),
+  ...TEAMS.filter((t) => db.cfg.team[t.key] !== null).map((t) => ({ at: ['team', t.key], name: t.role, color: t.color })),
   { at: ['role', 'member'], name: '대원' },
   { at: ['role', 'verified'], name: '신원확인' },
   { at: ['role', 'pingOps'], name: '작전 알림' },
@@ -35,7 +37,7 @@ const chanList = (packs) => [
   { key: 'log', name: '상황일지', in: 'staffCat', staff: true, topic: '입장, 퇴장, 제재, 지워진 메시지 기록' },
 ].filter(Boolean);
 
-const find = (guild, v, kind, key) => guild[kind === 'ch' ? 'channels' : 'roles'].cache.get(v.data.cfg[kind][key]) ?? null;
+const find = (guild, v, kind, key) => (kind === 'team' ? teamsOf(guild, v.data).find((t) => t.key === key)?.r ?? null : guild[kind === 'ch' ? 'channels' : 'roles'].cache.get(v.data.cfg[kind][key]) ?? null);
 const sameRole = (guild, name) => guild.roles.cache.find((r) => r.name === name && r.editable && !r.managed) ?? null;
 
 export default (bot) => {
@@ -46,7 +48,7 @@ export default (bot) => {
       if (miss.length) {
         return say(i, box(TINT.warn,
           text('### 권한이 모자랍니다', '아래 버튼으로 봇을 다시 초대하면 빠진 권한이 채워집니다. 기록은 그대로 남습니다.', `-# 빠진 권한: ${miss.join(', ')}`),
-          row(link(bot.inviteUrl, '봇 다시 초대'))));
+          row(link(bot.inviteTo(i.guildId), '봇 다시 초대'))));
       }
       return say(i, preview(i.guild, v, new Set(PACKS.map((p) => p.value))));
     },
@@ -61,12 +63,12 @@ export default (bot) => {
     const step = (s, force) => { if (force || Date.now() - last > 1500) { last = Date.now(); return swap(i, box(TINT.main, text('### 설치하는 중', s))).catch(() => {}); } };
     await step('역할부터 만듭니다.', true);
     const done = await install(bot, i.guild, v, packs, step);
-    const { ch } = v.data.cfg;
+    const { ch } = v.data.cfg; const high = tooHigh(i.guild, teamsOf(i.guild, v.data));
     await swap(i, box(TINT.good,
       text('### 설치를 마쳤습니다', `역할 ${done.roles}개, 채널 ${done.chans}개를 새로 만들었습니다.`, done.kept && `이미 있던 ${done.kept}개는 그대로 씁니다.`),
       line(),
       text('**이제 할 일**',
-        [`같이 운영할 사람에게 <@&${v.data.cfg.role.staff}> 역할을 주세요.`,
+        [high, `같이 운영할 사람에게 <@&${v.data.cfg.role.staff}> 역할을 주세요.`,
           ch.gate && packs.has('gate') && `<#${ch.gate}>에서 신원확인을 직접 한 번 해 보세요.`,
           packs.has('ops') && '`/작전 등록`으로 첫 작전을 올려 보세요.'].filter(Boolean).map((s, n) => `${n + 1}. ${s}`),
         '-# 계급 이름을 바꾸고 싶으면 서버 설정에서 역할 이름만 고치세요. 봇이 따라갑니다.'),
@@ -81,7 +83,7 @@ export default (bot) => {
 };
 
 function preview(guild, v, packs) {
-  const roles = roleList().map((r) => [r.name, !!(find(guild, v, ...r.at) ?? sameRole(guild, r.name))]);
+  const roles = roleList(v.data).map((r) => { const old = find(guild, v, ...r.at) ?? sameRole(guild, r.name); return [old?.name ?? r.name, !!old]; });
   const chans = chanList(packs).filter((c) => c.type !== Ch.GuildCategory).map((c) => [`#${c.name}`, !!find(guild, v, 'ch', c.key)]);
   const show = (l) => l.map(([n, had]) => (had ? `~~${n}~~` : n)).join(', ');
   return box(TINT.main,
@@ -99,7 +101,7 @@ async function install(bot, guild, v, packs, step) {
   const done = { roles: 0, chans: 0, kept: 0, skip: [] };
   const why = '상황실 봇 설치';
 
-  const roles = roleList();
+  const roles = roleList(v.data);
   for (const [n, r] of roles.entries()) {
     const old = find(guild, v, ...r.at) ?? sameRole(guild, r.name);
     if (old) { cfg[r.at[0]][r.at[1]] = old.id; done.kept++; continue; }
@@ -158,8 +160,8 @@ async function guard(guild, cfg) {
   return skip;
 }
 
-/** 안내판을 올리거나, 이미 있으면 새 내용으로 고친다. */
-export async function putPanel(guild, v, key, channelId, body) {
+/** 안내판을 올리거나, 이미 있으면 새 내용으로 고친다. fixOnly 면 있는 것만 고치고 새로 올리지는 않는다. */
+export async function putPanel(guild, v, key, channelId, body, fixOnly = false) {
   const ch = guild.channels.cache.get(channelId);
   if (!ch) return null;
   const old = v.data.cfg.panel[key];
@@ -167,6 +169,7 @@ export async function putPanel(guild, v, key, channelId, body) {
     const m = await ch.messages.edit(old.id, { ...body, flags: body.flags, attachments: body.files ? [] : undefined }).catch((e) => (e.code === 10008 ? null : Promise.reject(e)));
     if (m) return m;
   }
+  if (fixOnly) return null;
   const m = await ch.send(body);
   v.data.cfg.panel[key] = { ch: channelId, id: m.id }; v.touch();
   return m;
